@@ -3,8 +3,10 @@ from bloodyAD.exceptions import LOG
 from bloodyAD.network.ldap import Scope, showRecoverable
 from bloodyAD.exceptions import NoResultError
 from bloodyAD.formatters import bloodhound as bhformatter
+from bloodyAD.formatters import cryptography as bhcrypto
 from badldap.commons.exceptions import LDAPSearchException
 from typing import Literal
+import base64
 import re
 
 
@@ -270,6 +272,39 @@ async def dnsDump(conn, zone: str = None, no_detail: bool = False, transitive: b
         if basic_r["recordName"] in record_dict:
             continue
         yield basic_r
+
+
+async def gmsa(conn, target: str):
+    """
+    Retrieve a gMSA/dMSA managed password and derive its NT hash and Kerberos AES128/AES256 keys
+
+    :param target: sAMAccountName, DN or SID of the gMSA/dMSA
+    """
+    ldap = await conn.getLdap()
+    async for entry in ldap.bloodysearch(
+        target, attr=["msDS-ManagedPassword", "sAMAccountName"], raw=True
+    ):
+        managed_pwd = entry.get("msDS-ManagedPassword")
+        sam = entry.get("sAMAccountName")
+        if isinstance(managed_pwd, list):
+            managed_pwd = managed_pwd[0] if managed_pwd else None
+        if isinstance(sam, list):
+            sam = sam[0] if sam else None
+        if not managed_pwd:
+            raise NoResultError(target, "msDS-ManagedPassword")
+        if isinstance(sam, bytes):
+            sam = sam.decode()
+
+        blob = bhcrypto.MSDS_MANAGEDPASSWORD_BLOB(managed_pwd)
+        aes = blob.toAESKeys(sam, ldap.domainname)
+        yield {
+            "distinguishedName": entry["distinguishedName"],
+            "sAMAccountName": sam,
+            "NT": blob.toNtHash(),
+            "AES128": aes["AES128"],
+            "AES256": aes["AES256"],
+            "B64ENCODED": base64.b64encode(blob["CurrentPassword"]).decode(),
+        }
 
 
 async def membership(conn, target: str, no_recurse: bool = False):

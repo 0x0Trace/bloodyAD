@@ -2,6 +2,7 @@ from bloodyAD.formatters.structure import Structure
 from bloodyAD import md4
 import hashlib
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+from kerbad.protocol.encryption import string_to_key, Enctype
 
 
 class BCRYPT_RSAKEY_BLOB(Structure):
@@ -142,3 +143,15 @@ class MSDS_MANAGEDPASSWORD_BLOB(Structure):
 
     def toNtHash(self):
         return md4.MD4(self["CurrentPassword"]).hexdigest()
+
+    def toAESKeys(self, sam, domain):
+        # Computer-style accounts (gMSA, dMSA, machine accounts) salt their AES
+        # keys as `<REALM>host<sam-no-$>.<domain>` per [MS-KILE] 3.1.1.2.
+        # AD stores the password as UTF-16-LE; AES key derivation requires UTF-8.
+        pwd_utf8 = self["CurrentPassword"].decode("utf-16-le", "replace").encode("utf-8")
+        sam_no_dollar = sam[:-1] if sam.endswith("$") else sam
+        salt = f"{domain.upper()}host{sam_no_dollar.lower()}.{domain.lower()}".encode()
+        return {
+            "AES128": string_to_key(Enctype.AES128, pwd_utf8, salt).contents.hex(),
+            "AES256": string_to_key(Enctype.AES256, pwd_utf8, salt).contents.hex(),
+        }
